@@ -25,7 +25,7 @@ packages = ["nuk"]
 include = ["nuk", "tests", "README.md", "LICENSE"]
 
 [dependency-groups]
-dev = ["ty", "pytest", "pytest-cov", "pytest-asyncio", "ruff", "pre-commit"]
+dev = ["ty>=1.2.0", "pytest", "pytest-cov", "pytest-asyncio", "ruff", "pre-commit"]
 
 [tool.ruff]
 line-length = 100                 # VARIANT: lean project, code wrapped at 100
@@ -96,7 +96,7 @@ python-version = "3.13"
 exclude = ["tests/**"]
 
 [tool.ty.rules]
-unresolved-import = "error"
+import-not-found = "error"
 unresolved-reference = "error"
 invalid-assignment = "error"
 
