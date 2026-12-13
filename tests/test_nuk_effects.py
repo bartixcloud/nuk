@@ -604,7 +604,12 @@ def test_shipped_logging_facility_validates_and_provides_logs(tmp_path):
     assert f.spec.placement.role == "edge"
     assert f.spec.provides.env.capability == "logs"
     assert f.spec.provides.env.bind == "otlp"
-    assert f.spec.health.containers == ["loki", "grafana"]
+    # Both shapes until the fleet pins the infra tag with the ingest gate, so nuk and
+    # infra can merge in either order; infra's own test pins the current list.
+    assert f.spec.health.containers in (
+        ["loki", "grafana"],
+        ["loki", "loki-ingest", "grafana"],
+    )
     payload = manifest.parent / "logging" / f.spec.compose.file
     assert payload.is_file(), "the compose payload must ship beside the manifest"
 
