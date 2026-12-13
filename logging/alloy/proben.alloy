@@ -1,0 +1,24 @@
+// Shared stage: drop the access-log lines of health probes. This is the only
+// deliberate exception to "everything arrives"; the caller decides what it
+// considers a probe.
+
+declare "proben" {
+  argument "forward_to" {
+  }
+
+  otelcol.processor.filter "proben" {
+    error_mode = "ignore"
+
+    logs {
+      log_record = [`IsString(log.body) and IsMatch(log.body, "\"(?:GET|HEAD) /(?:health|healthz|api/health)(?:\\?[^ ]*)? HTTP/")`]
+    }
+
+    output {
+      logs = argument.forward_to.value
+    }
+  }
+
+  export "input" {
+    value = otelcol.processor.filter.proben.input
+  }
+}

@@ -1,0 +1,12 @@
+[
+  {"name": "password", "body": "login password=hunter2 ok", "want": "login password=*** ok"},
+  {"name": "bearer", "body": "Authorization: Bearer abc.DEF-123", "want": "Authorization: Bearer ***"},
+  {"name": "api-key", "body": "X_API_KEY: abc123", "want": "X_API_KEY: ***"},
+  {"name": "oauth-query", "body": "GET /cb?code=abc&state=xyz", "want": "GET /cb?code=***&state=***"},
+  {"name": "word-token", "body": "token usage 42", "want": "token usage 42"},
+  {"name": "probe", "body": "\"GET /health HTTP/1.1\" 200", "want": null},
+  {"name": "not-a-probe", "body": "\"GET /healthcheck HTTP/1.1\" 200", "want": "\"GET /healthcheck HTTP/1.1\" 200"},
+  {"name": "ipv4", "body": "client 203.0.113.7 connected", "want": "client {ip:203.0.113.7} connected"},
+  {"name": "mail", "body": "mail from max@example.org", "want": "mail from {mail:max@example.org}"},
+  {"name": "username", "body": "{\"username\": \"erika\"}", "want": "{\"username\": \"{user:erika}\"}"}
+]
