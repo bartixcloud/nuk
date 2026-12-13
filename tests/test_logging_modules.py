@@ -35,6 +35,14 @@ VECTORS: list[dict[str, Any]] = json.loads((MODULES / "vectors.json").read_text(
 
 KEY = "test-key"
 ATTRIBUTES = "attributes"
+# Record names of the cases the vector format cannot express: a body that is not
+# a string, and resource attributes.
+MAP_BODY = "map-body"
+LIST_BODY = "list-body"
+RESOURCE = "resource-attributes"
+PLAIN = "plain-text"
+NAMESPACE = "logging-tests"
+PLAIN_BODY = "nothing to hide here"
 # Parallel runs share one Docker daemon: everything we create stays under the
 # agreed prefix and carries its own token, and we remove only what we started.
 _TOKEN = f"{os.getpid():x}"
@@ -47,10 +55,11 @@ PSEUDONYM = re.compile(r"\{(\w+):([^}]*)\}")
 
 @dataclass(frozen=True)
 class Collected:
-    """What the store returned: bodies by vector name, plus the attribute record."""
+    """What the store returned: bodies by record name, the attribute record, all records."""
 
     bodies: dict[str, str]
     attributes: dict[str, str]
+    records: dict[str, dict[str, Any]]
 
 
 def expand(want: str) -> str:
@@ -111,19 +120,41 @@ def _wait_post(endpoint: str, deadline: float = 60.0) -> None:
             time.sleep(0.25)
 
 
+def _body_value(body: str | list[str] | dict[str, str]) -> dict[str, Any]:
+    """Encode the three body shapes a collector may receive as an OTLP `AnyValue`."""
+    if isinstance(body, str):
+        return {"stringValue": body}
+    if isinstance(body, list):
+        return {"arrayValue": {"values": [{"stringValue": item} for item in body]}}
+    return {
+        "kvlistValue": {
+            "values": [
+                {"key": key, "value": {"stringValue": value}} for key, value in body.items()
+            ]
+        }
+    }
+
+
 def _payload(
-    name: str, body: str, attributes: dict[str, str] | None = None
+    name: str,
+    body: str | list[str] | dict[str, str],
+    attributes: dict[str, str] | None = None,
+    resource: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    record: dict[str, Any] = {"body": {"stringValue": body}}
+    record: dict[str, Any] = {"body": _body_value(body)}
     if attributes is not None:
         record["attributes"] = [
             {"key": key, "value": {"stringValue": value}} for key, value in attributes.items()
         ]
+    resource_attributes = {"service.name": name, **(resource or {})}
     return {
         "resourceLogs": [
             {
                 "resource": {
-                    "attributes": [{"key": "service.name", "value": {"stringValue": name}}]
+                    "attributes": [
+                        {"key": key, "value": {"stringValue": value}}
+                        for key, value in resource_attributes.items()
+                    ]
                 },
                 "scopeLogs": [{"logRecords": [record]}],
             }
@@ -182,14 +213,34 @@ def _start() -> str:
         _post(endpoint, _payload(vector["name"], vector["body"]))
     _post(
         endpoint,
-        _payload(ATTRIBUTES, "attributes", {"client": "203.0.113.7", "auth": "token=abc"}),
+        _payload(
+            ATTRIBUTES,
+            "attributes",
+            {"client": "203.0.113.7", "auth": "token=abc", "client6": "2001:db8::1"},
+        ),
+    )
+    _post(endpoint, _payload(PLAIN, PLAIN_BODY, resource={"service.namespace": NAMESPACE}))
+    _post(endpoint, _payload(MAP_BODY, {"password": "hunter2", "client": "203.0.113.7"}))
+    _post(endpoint, _payload(LIST_BODY, ["token=abc", "ok"]))
+    _post(
+        endpoint,
+        _payload(
+            RESOURCE,
+            "resource",
+            resource={
+                "auth": "token=abc",
+                "client": "203.0.113.7",
+                "client6": "2001:db8::1",
+                "client6_full": "fe80:0:0:0:1:2:3:4",
+            },
+        ),
     )
     return base
 
 
 def _collect(base: str) -> Collected:
     wanted = {vector["name"] for vector in VECTORS if vector["want"] is not None}
-    wanted.add(ATTRIBUTES)
+    wanted |= {ATTRIBUTES, MAP_BODY, LIST_BODY, RESOURCE, PLAIN}
     end = time.monotonic() + 60
     while True:
         records = _query(base)
@@ -199,15 +250,17 @@ def _collect(base: str) -> Collected:
         if time.monotonic() > end:
             pytest.fail(f"never stored: {sorted(wanted - found)}")
         time.sleep(0.5)
+    by_name = {record["service.name"]: record for record in records}
     bodies = {
-        record["service.name"]: record.get("_msg", "")
-        for record in records
-        if record.get("service.name") != ATTRIBUTES
+        name: record.get("_msg", "") for name, record in by_name.items() if name != ATTRIBUTES
     }
-    attributes = next(record for record in records if record.get("service.name") == ATTRIBUTES)
+    attributes = by_name[ATTRIBUTES]
     return Collected(
         bodies=bodies,
-        attributes={"client": attributes.get("client", ""), "auth": attributes.get("auth", "")},
+        attributes={
+            key: attributes.get(key, "") for key in ("client", "auth", "client6")
+        },
+        records=by_name,
     )
 
 
@@ -240,6 +293,11 @@ def stored_attributes(collected: Collected) -> dict[str, str]:
     return collected.attributes
 
 
+@pytest.fixture(scope="module")
+def stored_records(collected: Collected) -> dict[str, dict[str, Any]]:
+    return collected.records
+
+
 def test_vectors(stored: dict[str, str]) -> None:
     for vector in VECTORS:
         if vector["want"] is None:
@@ -251,3 +309,25 @@ def test_vectors(stored: dict[str, str]) -> None:
 def test_attribute_values_are_cleaned(stored_attributes: dict[str, str]) -> None:
     assert stored_attributes["client"] == expand("{ip:203.0.113.7}")
     assert stored_attributes["auth"] == "token=***"
+    assert stored_attributes["client6"] == expand("{ip:2001:db8::1}")
+
+
+def test_non_string_bodies_are_cleaned(stored: dict[str, str]) -> None:
+    assert stored[MAP_BODY] == expand('{"client":"{ip:203.0.113.7}","password":"***"}')
+    assert stored[LIST_BODY] == expand('["token=***","ok"]')
+
+
+def test_resource_attributes_are_cleaned(stored_records: dict[str, dict[str, Any]]) -> None:
+    resource = stored_records[RESOURCE]
+    assert resource["auth"] == "token=***"
+    assert resource["client"] == expand("{ip:203.0.113.7}")
+    assert resource["client6"] == expand("{ip:2001:db8::1}")
+    assert resource["client6_full"] == expand("{ip:fe80:0:0:0:1:2:3:4}")
+
+
+def test_plain_body_and_service_identity_are_untouched(
+    stored: dict[str, str], stored_records: dict[str, dict[str, Any]]
+) -> None:
+    assert stored[PLAIN] == PLAIN_BODY
+    assert stored_records[PLAIN]["service.name"] == PLAIN
+    assert stored_records[PLAIN]["service.namespace"] == NAMESPACE
