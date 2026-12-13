@@ -1,0 +1,35 @@
+// Shared stage: remove secrets from the body and the attributes of every log
+// line. A body that is not a string is turned into its JSON text first, so the
+// body rules below apply to it too. Channel marking (AKD's `kanal`) stays with
+// the caller: the fleet has no audit channel, and a shared module must not
+// invent one.
+
+declare "scrub" {
+  argument "forward_to" {
+  }
+
+  otelcol.processor.transform "scrub" {
+    error_mode = "ignore"
+
+    log_statements {
+      context    = "log"
+      statements = [
+        `set(log.body, String(log.body)) where log.body != nil and not IsString(log.body)`,
+        `replace_pattern(log.body, "(?i)([\\w-]*(?:password|passwd|token|secret|api_?key|authkey|code|state)\\b[\"']?\\s*[=:]\\s*[\"']?)[^\\s&\"',}]+", "$1***") where IsString(log.body)`,
+        `replace_pattern(log.body, "(?i)(\\bbearer\\s+)[A-Za-z0-9._~+/=-]+", "$1***") where IsString(log.body)`,
+        `replace_all_patterns(log.attributes, "value", "(?i)([\\w-]*(?:password|passwd|token|secret|api_?key|authkey|code|state)\\b[\"']?\\s*[=:]\\s*[\"']?)[^\\s&\"',}]+", "$1***")`,
+        `replace_all_patterns(log.attributes, "value", "(?i)(\\bbearer\\s+)[A-Za-z0-9._~+/=-]+", "$1***")`,
+        `replace_all_patterns(resource.attributes, "value", "(?i)([\\w-]*(?:password|passwd|token|secret|api_?key|authkey|code|state)\\b[\"']?\\s*[=:]\\s*[\"']?)[^\\s&\"',}]+", "$1***")`,
+        `replace_all_patterns(resource.attributes, "value", "(?i)(\\bbearer\\s+)[A-Za-z0-9._~+/=-]+", "$1***")`,
+      ]
+    }
+
+    output {
+      logs = argument.forward_to.value
+    }
+  }
+
+  export "input" {
+    value = otelcol.processor.transform.scrub.input
+  }
+}
